@@ -1,0 +1,176 @@
+================================================================================
+AUV BATTERY DIGITAL TWIN — TRAINED MODEL SUMMARY
+================================================================================
+
+1. OVERVIEW
+--------------------------------------------------------------------------------
+This project uses a PHYSICS-INFORMED HYBRID DIGITAL TWIN (not a single
+black-box model). It combines an analytical battery physics model with two
+machine learning residual models to predict all 5 core battery parameters:
+  - Voltage (voltage_V)
+  - Current (current_A)  [load input]
+  - State of Charge (soc, 0..1)
+  - Temperature (temp_C)
+  - State of Health (soh, 0..1)
+
+All battery, thermal, logging, and training parameters live in
+config/battery_config.yaml (zero hardcoding in source code).
+
+2. WHAT MODEL TYPES / ALGORITHMS ARE USED?
+--------------------------------------------------------------------------------
+Note: This project does NOT use Random Forest, SVM, or plain linear regression.
+It uses three complementary components:
+
+  (A) Physics Base Model — 1RC Thevenin Equivalent Circuit Model (ECM)
+      + First-Order Lumped Thermal RC Model
+      File : src/ecm_model.py -> models/ecm_params.json
+      Method: Nonlinear least squares (scipy.optimize.least_squares) fitted on
+              TRAINING cells only.
+      What it learns:
+        - 5th-degree OCV(SoC) polynomial (IR-compensated discharge voltage)
+        - Ohmic internal resistance (R0 = 0.0743 ohm)
+        - Polarization branch (R1 = 0.0087 ohm, C1 = 1445.0 F)
+        - Temperature sensitivity of resistance (temp_coeff_r = 0.00498 1/K)
+        - Aging resistance growth slopes (R0 slope = 1.332, R1 slope = 10.0)
+        - Thermal resistance (R_th = 50.11 K/W) & capacitance (C_th = 62.70 J/K)
+      Train fit error: Voltage RMSE = 0.0493 V | Temp RMSE = 0.788 C
+
+  (B) Tier 1 Baseline ML Model — XGBoost (Gradient Boosted Decision Trees)
+      File : src/train_baseline.py -> models/baseline_xgb.pkl
+      Type : Gradient-boosted regression trees (4 separate XGBRegressor models)
+      Targets & Objectives:
+        - voltage_res (V - V_ecm, normalized) : reg:pseudohubererror (robust to spikes)
+        - soc_res     (SoC - SoC_ecm)         : reg:squarederror (MSE)
+        - temp_res    (T - T_ecm, normalized) : reg:squarederror (MSE)
+        - soh         (0..1)                  : reg:squarederror (MSE)
+      Key Hyperparameters:
+        - tree_method="hist", learning_rate=0.05, subsample=0.8,
+          colsample_bytree=0.85, reg_alpha=0.05, reg_lambda=1.0,
+          max_depth=5 (4 for soh), early_stopping_rounds=30
+      Best boosting rounds:
+        - voltage_res: 140 | soc_res: 61 | temp_res: 76 | soh: 141
+
+  (C) Tier 2 Primary ML Model (USED LIVE ON THE WEBSITE) —
+      PyTorch Hybrid ECM + GRU (Gated Recurrent Unit Neural Network)
+      File : src/train_gru.py -> models/gru_model.pt
+      Export: src/export_onnx.py -> models/battery_twin.onnx (ONNX Runtime)
+      Type : Deep learning Recurrent Neural Network (sequence-to-point)
+      Why GRU instead of Random Forest / XGBoost?
+        - Remembers temporal battery history (last 15 time steps / ~2.5 min)
+          for polarization and thermal inertia.
+        - Interpolates smoothly across unseen aging (SoH) levels instead of
+          making jagged step-like tree predictions.
+        - Exports cleanly to lightweight ONNX for fast real-time CPU inference.
+      Architecture:
+        - Input  : Sliding window tensor [batch, 15, 17]
+        - Core   : 1-layer GRU (input_size=17, hidden_size=32)
+        - Head   : Linear(32 -> 32) -> SiLU -> Linear(32 -> 4)
+        - Outputs: [delta_voltage_norm, delta_soc, delta_temp_norm, soh]
+                   (soh passed through sigmoid to guarantee 0 < soh < 1)
+      Loss Function (multi-task weighted):
+        - Voltage residual : Huber loss (delta = 0.02, weight = 2.0)
+        - SoC residual     : MSE loss (weight = 1.5)
+        - Temp residual    : MSE loss (weight = 1.5)
+        - SoH              : MSE loss (weight = 1.5)
+      Optimizer & Training:
+        - AdamW (learning_rate = 0.001, weight_decay = 0.002)
+        - CosineAnnealingLR scheduler, gradient clipping (max_norm = 2.0)
+        - batch_size = 128, epochs = 20, random_seed = 42
+        - Best checkpoint: Epoch 9 (val_loss = 0.00425)
+      ONNX Deployment Parity:
+        - opset 17, max |PyTorch - ONNX| = 1.192e-07 (tolerance <= 1.0e-04) [PASS]
+
+3. DATASET USED FOR TRAINING (REAL PUBLIC DATA — NO SYNTHETIC DATA)
+--------------------------------------------------------------------------------
+Source: NASA Ames Prognostics Center of Excellence (PCoE)
+        Li-ion Battery Aging Dataset (single 18650 cells, 2.0 Ah rated,
+        4.2 V full, ~2 A constant discharge, 24 C chamber, ~9-12 s logging)
+
+Total exported: 212 real discharge CSV runs (56,869 rows) in data/raw/
+Downloaded by : src/download_real_data.py (cached in data/external/nasa/)
+
+Strict Cross-Cell Train / Val / Test Split (ZERO data leakage across cells):
+  - TRAIN (112 runs, 31,201 rows): B0005 (56 runs) + B0007 (56 runs)
+  - VAL   ( 56 runs, 14,835 rows): B0006 (56 runs — unseen physical cell)
+  - TEST  ( 44 runs, 10,833 rows): B0018 (44 runs — unseen physical cell)
+
+4. GROUND-TRUTH LABELING & 17 INPUT FEATURES
+--------------------------------------------------------------------------------
+Ground-truth labels (per discharge run):
+  - soc : Coulomb counting from actual measured run capacity Q_measured
+  - soh : Q_measured / initial_capacity_ah (clamped to [0, 1])
+
+17 config-normalized causal input features (shared across XGB, GRU, ONNX, API):
+  1.  i_norm            (current_A / initial_capacity_ah, C-rate)
+  2.  dt_norm           (dt_s * sample_rate_hz)
+  3.  power_norm        (nominal power / nominal rating)
+  4.  i_mean_5s_norm    (causal rolling mean current)
+  5.  i_std_5s_norm     (causal rolling std current)
+  6.  di_dt_norm        (rate of current change, dI/dt)
+  7.  ambient_temp_norm ((ambient_temp_C - ref_ambient) / temp_span)
+  8.  aux_load_active   (0/1 auxiliary load flag)
+  9.  enclosure_sealed  (0/1 sealed pod flag)
+  10. cycle_count_norm  (cycle_count / reference_cycle_life)
+  11. r0_ratio_est      (LAGGED causal EWMA R0 / R0_new from -dV/dI steps)
+  12. ecm_soc           (open-loop nominal ECM SoC)
+  13. ecm_v_oc_norm     (normalized OCV estimate from ECM)
+  14. ecm_v_rc1_norm    (normalized RC polarization voltage)
+  15. ecm_voltage_norm  (normalized open-loop ECM terminal voltage)
+  16. ecm_temp_norm     (normalized open-loop ECM temperature)
+  17. ecm_ah_norm       (discharged Ah / initial_capacity_ah)
+
+Leakage protection:
+  - r0_ratio_est is lagged by 1 step so voltage_V[t] never leaks into itself.
+  - ECM rollout uses nominal fresh capacity (never uses ground-truth Q_measured).
+  - Splits are strictly by run_id / physical battery cell (never random rows).
+
+5. EVALUATION METRICS ON HELD-OUT UNSEEN CELL (B0018 — 44 runs, 10,833 rows)
+--------------------------------------------------------------------------------
+Metric               | Target     | Tier 1: ECM+XGBoost | Tier 2: ECM+GRU (ONNX)
+---------------------+------------+---------------------+-----------------------
+Voltage RMSE [V]     | <= 0.035   | 0.08674  [FAIL]     | 0.10518  [FAIL]
+Voltage MAE  [V]     | --         | 0.04450             | 0.05083
+Current Mean [A]     | (input)    | 1.992               | 1.992
+SoC MAE      [0..1]  | <= 0.020   | 0.02730  [FAIL]     | 0.04122  [FAIL]
+SoC RMSE     [0..1]  | --         | 0.03491             | 0.04955
+Temp RMSE    [deg C] | <= 1.000   | 0.60175  [PASS]     | 0.49095  [PASS]
+Temp MAE     [deg C] | --         | 0.48189             | 0.41048
+SoH MAE      [0..1]  | <= 0.020   | 0.03710  [FAIL]     | 0.06117  [FAIL]
+SoH RMSE     [0..1]  | --         | 0.04154             | 0.06522
+ONNX vs PT max |diff|| <= 1.0e-4  | --                  | 1.192e-07 [PASS]
+
+Validation cell (B0006 — 56 runs, 14,835 rows):
+  - ECM+XGBoost : V_RMSE=0.08986 V, SoC_MAE=0.02141, T_RMSE=0.66825 C, SoH_MAE=0.03293
+  - ECM+GRU     : V_RMSE=0.09030 V, SoC_MAE=0.01274, T_RMSE=0.64490 C, SoH_MAE=0.02288
+
+Automated Verification:
+  - pytest -v : 11 passed / 11 tests (config validation, zero leakage, physics
+                bounds, ONNX parity, closed-loop inference, 10 Hz ESP32 resample)
+
+6. HONEST NOTES & CAVEATS
+--------------------------------------------------------------------------------
+- Single-cell vs Pack: NASA PCoE cells are single 18650 cells (4.2 V / 2.0 Ah),
+  NOT the provisional Torpedo AUV 3S LiPo pack (12.6 V / 2.2 Ah, dynamic loads,
+  sealed pod, 10 Hz ESP32 logging).
+- Cross-cell aging spread: B0018 degrades faster per cycle than training cells
+  B0005 and B0007 (~3.7-6.1% SoH gap), which cascades into end-of-discharge
+  SoC and steep 2.5 V knee voltage error. Temperature passes cleanly (0.49 C).
+- Note on current model comparison: On unseen B0018, XGBoost currently scores
+  slightly lower error on V_RMSE / SoC_MAE / SoH_MAE, while GRU scores lower
+  on Temp_RMSE (0.49 C vs 0.60 C) and on validation cell B0006 SoC/SoH.
+
+7. RETRAINING ON REAL TORPEDO AUV HARDWARE (ZERO CODE EDITS)
+--------------------------------------------------------------------------------
+1. Update battery:, thermal:, and logging: in config/battery_config.yaml using
+   the provisional 3S LiPo specs preserved under hardware_context:.
+2. Replace NASA CSVs in data/raw/ with real ESP32 / INA226 / DS18B20 CSV logs.
+3. Run:  python -m src.run_all
+4. Run:  pytest -v
+5. Launch website:  uvicorn src.web_app:app --host 127.0.0.1 --port 8000
+
+================================================================================
+Generated files:
+  models/ecm_params.json, models/baseline_xgb.pkl, models/gru_model.pt,
+  models/battery_twin.onnx, models/twin_config.json,
+  reports/metrics_summary.json, reports/*.png
+================================================================================
