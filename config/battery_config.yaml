@@ -1,0 +1,241 @@
+# =============================================================================
+# AUV Battery Digital Twin - Single Source of Truth Configuration
+# =============================================================================
+# Active dataset: REAL NASA Ames PCoE Li-ion Battery Aging Dataset
+#   - Train cells : B0005 (56 runs) + B0007 (56 runs) = 112 real discharge runs
+#   - Val cell    : B0006 (56 runs) — 100% unseen physical cell
+#   - Test cell   : B0018 (44 runs) — 100% unseen physical cell
+#
+# NOTE (Single-cell vs Pack):
+#   NASA PCoE cells are SINGLE 18650 cells (4.2 V full / 3.7 V nominal / 2.0 Ah).
+#   Because all normalization is config-driven (relative to v_full, v_cutoff,
+#   initial_capacity_ah, and ambient/max temp), you can drop your final 3S LiPo
+#   Torpedo AUV CSV logs into data/raw/, update battery:/thermal:/logging: below,
+#   and re-run `python -m src.run_all` with ZERO code edits.
+# =============================================================================
+
+# Provisional future hardware context (informational; NOT hardcoded in src/*.py)
+hardware_context:
+  status: "provisional_unconfirmed_future_pack"
+  application: "Low-cost modular torpedo-shaped AUV prototype (shallow pool 1-2 m, initial tether)"
+  budget_inr: 25000
+  auv_dimensions_mm:
+    overall_length: 500
+    max_outer_frame_diameter: 180
+    max_flange_diameter: 190
+    shell_material: "PETG (6 bolted modular sections, flooded outer shell)"
+    sections:
+      S1_nose_mm: 55
+      S2_front_frame_mm: 70
+      S3_battery_cradle_mm: 85
+      S4_electronics_cradle_mm: 85
+      S5_x_fin_servo_bay_mm: 85
+      S6_rear_pump_tail_mm: 120
+  sealed_pod:
+    type: "Purchased cylindrical waterproof electronics/battery enclosure"
+    max_outer_diameter_mm: 75
+    max_length_mm: 255
+    airflow: "none (self-heating significant)"
+  future_pack_placeholder:
+    cell_config: "3S LiPo"
+    v_full: 12.6
+    v_nominal: 11.1
+    v_cutoff: 9.9
+    initial_capacity_ah: 2.2
+    c_rating: "25-30C"
+    connector: "XT60"
+    charger: "LiPo balance charger (e.g., IMAX B6 mini / B3 Pro)"
+  future_sensors_and_logger:
+    voltage_current_sensor: "INA226 (I2C, external shunt)"
+    temp_sensor: "DS18B20 waterproof probe"
+    mcu_logger: "ESP32 DevKit (USB serial CSV, optional MicroSD)"
+    raw_log_rate_hz: 10.0
+    raw_csv_columns: ["timestamp_s", "voltage_V", "current_A", "temp_C", "pump_pwm", "servo_active"]
+  future_loads:
+    thruster: "12 V 500 GPH bilge pump waterjet (BTS7960 PWM driver)"
+    fins: "4 X-configuration servo fins (6 V 5 A+ BEC)"
+    avionics: "ESP32 + MPU9250 + MS5837-30BA + leak sensor (5 V buck)"
+  safety:
+    fuse_rating_a: "10-15"
+    kill_switch: true
+    storage: "LiPo-safe bag"
+    emergency_cutoff_v: 9.9
+    emergency_cutoff_temp_c: 55.0
+
+battery:
+  name: "nasa_pcoe_18650_real"
+  chemistry: "li_ion_18650_nasa_pcoe"
+  v_full: 4.2                                  # Single 18650 cell full charge [V]
+  v_nominal: 3.7                               # Single 18650 nominal voltage [V]
+  v_cutoff: 2.5                                # Safe cutoff [V] (B0005=2.7, B0006/18=2.5, B0007=2.2)
+  initial_capacity_ah: 2.0                     # NASA rated fresh cell capacity [Ah]
+  coulombic_efficiency: 0.99                   # Approximate discharge efficiency [0..1]
+  max_temp_c: 45.0                             # Safety/normalization upper temp [deg C]
+  soh_warning_threshold: 0.80                  # Health warning threshold [0..1]
+
+thermal:
+  ambient_temp_c: 24.0                         # NASA PCoE chamber ambient temp [deg C]
+  thermal_resistance_k_per_w: 30.0             # Single 18650 cell R_th prior [K/W] (re-fitted)
+  thermal_capacitance_j_per_k: 45.0            # Single 18650 cell C_th prior [J/K] (re-fitted)
+  enclosure_sealed: false                      # Chamber-tested unsealed cells
+  sealed_resistance_multiplier: 2.2            # Used when modeling a sealed pod
+
+logging:
+  raw_log_rate_hz: 0.1                         # NASA PCoE ~9-12 s median interval (~0.1 Hz)
+  sample_rate_hz: 0.1                          # Modeling rate [Hz] (10 Hz ESP32 logs auto-downsample)
+  window_seconds: 150                          # ~15 steps (~2.5 min) sliding window for GRU
+  window_stride: 1                             # Stride in samples during GRU training
+  min_step_current_c_rate: 0.12                # Minimum |dI| in C-rate to update causal R0 estimator
+  r0_ewma_alpha: 0.70                          # Fast update so single discharge turn-on step sets R0
+  rolling_stats_seconds: 50                    # ~5 samples rolling window for I_mean/I_std
+  # Map ANY real logger's CSV column names -> internal canonical schema.
+  # For future ESP32 logger, change load_level -> "pump_pwm", aux_load_active -> "servo_active".
+  column_mapping:
+    run_id: "run_id"
+    timestamp_s: "timestamp_s"
+    voltage_V: "voltage_V"
+    current_A: "current_A"
+    temp_C: "temp_C"
+    cycle_count: "cycle_count"
+    load_level: "pump_pwm"
+    aux_load_active: "servo_active"
+  # src/download_real_data.py already flips NASA negative current to positive discharge.
+  # Set to -1 if dropping raw logger CSVs that record discharge as negative values.
+  current_discharge_sign: 1
+
+ecm:
+  ocv_poly_degree: 5
+  reference_r0_fraction: 0.050                 # ~0.093 ohm prior for 18650 cell (re-fitted)
+  reference_r1_fraction: 0.025                 # ~0.046 ohm prior for 18650 cell (re-fitted)
+  reference_tau1_s: 40.0
+  reference_temp_coeff_r: 0.015
+  r0_aging_growth_per_soh_loss: 2.0
+  r1_aging_growth_per_soh_loss: 1.5
+  reference_cycle_life: 200                    # NASA 18650 cells reach ~70% SoH in ~130-168 cycles
+  entropic_coeff_v_per_k: 0.0
+
+training:
+  random_seed: 42
+  # Strict cross-cell split: Train = B0005 + B0007, Val = B0006, Test = B0018
+  val_run_ids:
+    - B0006_cyc001
+    - B0006_cyc004
+    - B0006_cyc007
+    - B0006_cyc010
+    - B0006_cyc013
+    - B0006_cyc016
+    - B0006_cyc019
+    - B0006_cyc022
+    - B0006_cyc025
+    - B0006_cyc028
+    - B0006_cyc031
+    - B0006_cyc034
+    - B0006_cyc037
+    - B0006_cyc040
+    - B0006_cyc043
+    - B0006_cyc046
+    - B0006_cyc049
+    - B0006_cyc052
+    - B0006_cyc055
+    - B0006_cyc058
+    - B0006_cyc061
+    - B0006_cyc064
+    - B0006_cyc067
+    - B0006_cyc070
+    - B0006_cyc073
+    - B0006_cyc076
+    - B0006_cyc079
+    - B0006_cyc082
+    - B0006_cyc085
+    - B0006_cyc088
+    - B0006_cyc091
+    - B0006_cyc094
+    - B0006_cyc097
+    - B0006_cyc100
+    - B0006_cyc103
+    - B0006_cyc106
+    - B0006_cyc109
+    - B0006_cyc112
+    - B0006_cyc115
+    - B0006_cyc118
+    - B0006_cyc121
+    - B0006_cyc124
+    - B0006_cyc127
+    - B0006_cyc130
+    - B0006_cyc133
+    - B0006_cyc136
+    - B0006_cyc139
+    - B0006_cyc142
+    - B0006_cyc145
+    - B0006_cyc148
+    - B0006_cyc151
+    - B0006_cyc154
+    - B0006_cyc157
+    - B0006_cyc160
+    - B0006_cyc163
+    - B0006_cyc166
+  test_run_ids:
+    - B0018_cyc001
+    - B0018_cyc004
+    - B0018_cyc007
+    - B0018_cyc010
+    - B0018_cyc013
+    - B0018_cyc016
+    - B0018_cyc019
+    - B0018_cyc022
+    - B0018_cyc025
+    - B0018_cyc028
+    - B0018_cyc031
+    - B0018_cyc034
+    - B0018_cyc037
+    - B0018_cyc040
+    - B0018_cyc043
+    - B0018_cyc046
+    - B0018_cyc049
+    - B0018_cyc052
+    - B0018_cyc055
+    - B0018_cyc058
+    - B0018_cyc061
+    - B0018_cyc064
+    - B0018_cyc067
+    - B0018_cyc070
+    - B0018_cyc073
+    - B0018_cyc076
+    - B0018_cyc079
+    - B0018_cyc082
+    - B0018_cyc085
+    - B0018_cyc088
+    - B0018_cyc091
+    - B0018_cyc094
+    - B0018_cyc097
+    - B0018_cyc100
+    - B0018_cyc103
+    - B0018_cyc106
+    - B0018_cyc109
+    - B0018_cyc112
+    - B0018_cyc115
+    - B0018_cyc118
+    - B0018_cyc121
+    - B0018_cyc124
+    - B0018_cyc127
+    - B0018_cyc130
+  batch_size: 128
+  epochs: 20
+  learning_rate: 0.001
+  weight_decay: 0.002
+  gru_hidden_size: 32
+  gru_num_layers: 1
+  gru_dropout: 0.0
+  huber_delta: 0.02
+  loss_weights:
+    voltage: 2.0
+    soc: 1.5
+    temp: 1.5
+    soh: 1.5
+  onnx_opset: 17
+
+targets:
+  max_voltage_rmse_v: 0.035            # Voltage RMSE [V]
+  max_soc_mae: 0.02                    # SoC MAE [0..1] (2.0%)
+  max_temp_rmse_c: 1.0                 # Temperature RMSE [deg C]
+  max_soh_mae: 0.02                    # SoH MAE [0..1] (2.0%)
