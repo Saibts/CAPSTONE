@@ -1,0 +1,28 @@
+{
+  "v_full": 4.2,
+  "v_nominal": 3.7,
+  "v_cutoff": 2.5,
+  "initial_capacity_ah": 2.0,
+  "coulombic_efficiency": 0.99,
+  "ocv_poly_coeffs": [
+    21.685837994980364,
+    -61.65056766958075,
+    66.29472694045438,
+    -32.76505880624994,
+    7.689159615083325,
+    2.9779506015210506
+  ],
+  "r0_new_ohm": 0.07425857818797343,
+  "r1_new_ohm": 0.00865478495515396,
+  "c1_f": 1445.0184301797462,
+  "temp_ref_c": 24.0,
+  "temp_coeff_r": 0.004983767932689063,
+  "r0_aging_slope": 1.332473363007579,
+  "r1_aging_slope": 9.99999999972448,
+  "thermal_resistance_k_per_w": 50.11042850809943,
+  "thermal_capacitance_j_per_k": 62.696162559675365,
+  "sealed_resistance_multiplier": 2.2,
+  "entropic_coeff_v_per_k": 0.0,
+  "fit_voltage_rmse_v": 0.04932010809959003,
+  "fit_temp_rmse_c": 0.7880380580865777
+}

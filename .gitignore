@@ -8,3 +8,7 @@ __pycache__/
 .DS_Store
 Thumbs.db
 .vscode/
+
+# Large regenerable datasets (re-download with src/download_real_data.py / rebuild with src/run_all.py)
+data/external/
+data/processed/

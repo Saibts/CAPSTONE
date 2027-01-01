@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AUV Battery Digital Twin</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">AUV</div>
+      <div>
+        <h1>Battery Digital Twin</h1>
+        <p class="subtitle" id="headerSubtitle">Loading ONNX model & config...</p>
+      </div>
+    </div>
+    <div class="status-pills">
+      <span class="pill" id="modelStatusPill">ONNX: checking...</span>
+      <span class="pill pill-subtle" id="parityPill">Parity: --</span>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="live">Live Twin Simulator</button>
+    <button class="tab" data-tab="csv">CSV Run Predictor</button>
+    <button class="tab" data-tab="reports">Model Metrics & Plots</button>
+    <button class="tab" data-tab="config">Battery Config</button>
+  </nav>
+
+  <main class="container">
+    <!-- TAB 1: LIVE DIGITAL TWIN SIMULATOR -->
+    <section id="tab-live" class="tab-panel active">
+      <div class="live-layout">
+        <!-- Controls sidebar -->
+        <aside class="card controls-card">
+          <h2>Mission Controls</h2>
+
+          <div class="control-group">
+            <label for="currentSlider">Load Current <strong id="currentVal">3.50 A</strong></label>
+            <input type="range" id="currentSlider" min="0" max="10" step="0.1" value="3.5" />
+          </div>
+
+          <div class="control-group">
+            <label for="ambientSlider">Ambient Temp <strong id="ambientVal">22.0 °C</strong></label>
+            <input type="range" id="ambientSlider" min="5" max="45" step="0.5" value="22" />
+          </div>
+
+          <div class="control-row">
+            <label class="toggle">
+              <input type="checkbox" id="auxToggle" />
+              <span>Aux Load Active</span>
+            </label>
+            <label class="toggle">
+              <input type="checkbox" id="sealedToggle" />
+              <span>Sealed Enclosure</span>
+            </label>
+          </div>
+
+          <div class="btn-grid">
+            <button id="step1Btn" class="btn btn-primary">Step +1 s</button>
+            <button id="step30Btn" class="btn btn-primary">Step +30 s</button>
+            <button id="autoRunBtn" class="btn btn-accent">Auto Run</button>
+            <button id="resetBtn" class="btn btn-ghost">Reset</button>
+          </div>
+
+          <hr class="divider" />
+
+          <h3>Initial Pack State (on Reset)</h3>
+          <div class="control-row two-col">
+            <div class="control-group">
+              <label for="initSocInput">Initial SoC [%]</label>
+              <input type="number" id="initSocInput" min="0" max="100" step="5" value="100" />
+            </div>
+            <div class="control-group">
+              <label for="initSohInput">Initial SoH [%]</label>
+              <input type="number" id="initSohInput" min="20" max="100" step="5" value="100" />
+            </div>
+          </div>
+          <div class="control-group">
+            <label for="cycleInput">Cycle Count</label>
+            <input type="number" id="cycleInput" min="0" max="1500" step="10" value="0" />
+          </div>
+
+          <hr class="divider" />
+
+          <h3>Run Preset Profile</h3>
+          <div class="control-group">
+            <select id="presetSelect">
+              <option value="dynamic_mission">Dynamic Mission (variable propulsion + aux)</option>
+              <option value="sealed_thermal">Sealed Thermal (unventilated enclosure)</option>
+              <option value="rest_ocv">Pulsed Discharge + Rest (OCV)</option>
+              <option value="steady_low">Steady Low Load</option>
+              <option value="steady_high">Steady High Load</option>
+            </select>
+          </div>
+          <div class="control-group">
+            <label for="presetDuration">Duration <strong id="presetDurationVal">600 s</strong></label>
+            <input type="range" id="presetDuration" min="120" max="2400" step="60" value="600" />
+          </div>
+          <button id="runPresetBtn" class="btn btn-primary full-width">Simulate Preset Mission</button>
+        </aside>
+
+        <!-- KPI Cards + Live Charts -->
+        <div class="live-main">
+          <div class="alerts-bar">
+            <span class="sim-clock">Sim Time: <strong id="simClock">0 s</strong></span>
+            <span class="sim-clock">Remaining Runtime: <strong id="remTime">--</strong></span>
+            <span class="alert-badge ok" id="cutoffBadge">Cutoff: OK</span>
+            <span class="alert-badge ok" id="healthBadge">Health: OK</span>
+          </div>
+
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-label">Voltage</div>
+              <div class="kpi-value" id="kpiVoltage">--</div>
+              <div class="kpi-unit">V</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Current</div>
+              <div class="kpi-value" id="kpiCurrent">--</div>
+              <div class="kpi-unit">A</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">State of Charge</div>
+              <div class="kpi-value" id="kpiSoc">--</div>
+              <div class="kpi-unit">%</div>
+              <div class="kpi-bar"><div class="kpi-bar-fill soc" id="socBar"></div></div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Temperature</div>
+              <div class="kpi-value" id="kpiTemp">--</div>
+              <div class="kpi-unit">°C</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">State of Health</div>
+              <div class="kpi-value" id="kpiSoh">--</div>
+              <div class="kpi-unit">%</div>
+              <div class="kpi-bar"><div class="kpi-bar-fill soh" id="sohBar"></div></div>
+            </div>
+          </div>
+
+          <div class="charts-grid">
+            <div class="card chart-card">
+              <div class="chart-title">Terminal Voltage [V]</div>
+              <canvas id="chartVoltage"></canvas>
+            </div>
+            <div class="card chart-card">
+              <div class="chart-title">State of Charge [%]</div>
+              <canvas id="chartSoc"></canvas>
+            </div>
+            <div class="card chart-card">
+              <div class="chart-title">Pack Temperature [°C]</div>
+              <canvas id="chartTemp"></canvas>
+            </div>
+            <div class="card chart-card">
+              <div class="chart-title">Load Current [A]</div>
+              <canvas id="chartCurrent"></canvas>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: CSV UPLOAD & PREDICT -->
+    <section id="tab-csv" class="tab-panel">
+      <div class="card">
+        <h2>Upload Battery Log CSV</h2>
+        <p class="muted">
+          Upload any discharge CSV (for example from <code>data/raw/</code>, a real logger, or NASA/CALCE mapped in
+          <code>config/battery_config.yaml</code>). Required columns: <code>timestamp_s</code>, <code>current_A</code>.
+          Optional columns (<code>voltage_V</code>, <code>temp_C</code>, <code>cycle_count</code>, <code>aux_load_active</code>)
+          enable error metrics &amp; live lagged R0 resistance tracking.
+        </p>
+
+        <form id="csvForm" class="csv-form">
+          <input type="file" id="csvFileInput" accept=".csv" required />
+          <label class="toggle">
+            <input type="checkbox" id="csvSealedToggle" />
+            <span>Sealed Enclosure</span>
+          </label>
+          <div class="inline-field">
+            <label for="csvInitSoh">Init SoH</label>
+            <input type="number" id="csvInitSoh" min="0.2" max="1.0" step="0.05" value="1.0" />
+          </div>
+          <div class="inline-field">
+            <label for="csvCycle" title="Leave blank to auto-read cycle_count from the CSV (defaults to 0 if missing). Enter a number to manually override.">Cycles (optional)</label>
+            <input type="number" id="csvCycle" min="0" max="1500" step="1" value="" placeholder="Auto" title="Leave blank to auto-read cycle_count from the CSV (defaults to 0 if missing). Enter a number to manually override." />
+          </div>
+          <button type="submit" class="btn btn-primary">Run ONNX Twin on CSV</button>
+          <a id="csvDownloadBtn" class="btn btn-accent hidden" href="#">Download Predictions CSV</a>
+        </form>
+        <div id="csvError" class="error-box hidden"></div>
+      </div>
+
+      <div id="csvResults" class="hidden">
+        <div id="csvStatusBanner" class="alerts-bar csv-status-bar">
+          <span class="status-pill fresh" id="csvStatusPill">--</span>
+          <span class="status-pill neutral hidden" id="csvActualStatusPill">--</span>
+          <span class="sim-clock" id="csvStatusDetail"></span>
+          <span class="sim-clock">Cycles Used: <strong id="csvCyclesUsed">0</strong></span>
+          <span class="alert-badge ok" id="csvTempBadge">Temp: OK</span>
+        </div>
+        <div class="kpi-grid" id="csvSummaryCards"></div>
+        <div class="charts-grid">
+          <div class="card chart-card">
+            <div class="chart-title">Voltage: Predicted vs Actual [V]</div>
+            <canvas id="csvChartVoltage"></canvas>
+          </div>
+          <div class="card chart-card">
+            <div class="chart-title">Predicted SoC [%]</div>
+            <canvas id="csvChartSoc"></canvas>
+          </div>
+          <div class="card chart-card">
+            <div class="chart-title">Temperature: Predicted vs Actual [°C]</div>
+            <canvas id="csvChartTemp"></canvas>
+          </div>
+          <div class="card chart-card">
+            <div class="chart-title">Predicted SoH [%]</div>
+            <canvas id="csvChartSoh"></canvas>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: MODEL METRICS & DIAGNOSTIC PLOTS -->
+    <section id="tab-reports" class="tab-panel">
+      <div class="card">
+        <h2>Held-Out Test Evaluation</h2>
+        <p class="muted">
+          Strict run-based split (zero leakage across <code>run_id</code>). Metrics compare Tier 1 (1RC ECM + XGBoost)
+          vs Tier 2 (PyTorch Hybrid ECM + GRU exported to ONNX).
+        </p>
+        <div class="table-wrap">
+          <table id="metricsTable">
+            <thead>
+              <tr>
+                <th>Metric</th>
+                <th>Target Threshold</th>
+                <th>Tier 1: ECM + XGBoost</th>
+                <th>Tier 2: Hybrid ECM + GRU</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Per-Test-Run Breakdown (Hybrid ECM + GRU)</h2>
+        <div class="table-wrap">
+          <table id="perRunTable">
+            <thead>
+              <tr>
+                <th>Test Run ID</th>
+                <th>Rows</th>
+                <th>Voltage RMSE [V]</th>
+                <th>SoC MAE</th>
+                <th>Temp RMSE [°C]</th>
+                <th>SoH MAE</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="plots-grid" id="plotsGrid"></div>
+    </section>
+
+    <!-- TAB 4: CONFIG VIEWER -->
+    <section id="tab-config" class="tab-panel">
+      <div class="card">
+        <h2>Active Model &amp; Hardware Config Snapshot</h2>
+        <p class="muted">
+          Loaded directly from <code>models/twin_config.json</code>. Hardware-agnostic: edit
+          <code>config/battery_config.yaml</code> and re-run <code>python -m src.run_all</code> once real hardware is chosen.
+        </p>
+        <pre class="code-box" id="configJsonBox">Loading...</pre>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
